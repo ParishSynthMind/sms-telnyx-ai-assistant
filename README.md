@@ -1,6 +1,6 @@
-# SMS assistant on Twilio and Telnyx, with Claude replies
+# SMS assistant on Twilio and Telnyx, with AI replies
 
-A small FastAPI service for two-way business texting through **Twilio Programmable Messaging** or the **Telnyx Messaging API** (one setting, `SMS_PROVIDER`, picks which). It sends texts from templates, receives replies and delivery receipts through **signed webhooks**, honours **STOP / START / HELP**, and lets **Claude** (Sonnet 5.5) answer inbound questions from a business facts file, inside guardrails: private data removed before the model sees it, replies capped to SMS segments, and a hand-over to a person when it should. Every outbound text first passes opt-out, quiet hours, rate limits and a daily spend cap.
+A small FastAPI service for two-way business texting through **Twilio Programmable Messaging** or the **Telnyx Messaging API** (one setting, `SMS_PROVIDER`, picks which). It sends texts from templates, receives replies and delivery receipts through **signed webhooks**, honours **STOP / START / HELP**, and lets **an LLM** answer inbound questions from a business facts file, inside guardrails: private data removed before the model sees it, replies capped to SMS segments, and a hand-over to a person when it should. Every outbound text first passes opt-out, quiet hours, rate limits and a daily spend cap.
 
 **Status, honestly:**
 
@@ -8,19 +8,19 @@ A small FastAPI service for two-way business texting through **Twilio Programmab
 |---|---|---|
 | Real send to a real phone | **Proven live** 20 Nov 2026 (trial account, UK number) | Not run (account never got past sign-up) |
 | Signed delivery receipts | **Proven live** (sent + delivered, X-Twilio-Signature verified) | Mocked |
-| Signed inbound text, STOP, Claude reply | **Proven live**: a real SMS from the phone, Twilio-signed and verified, Claude answered, reply delivered; STOP opted the number out and the next send was blocked before reaching Twilio | Mocked |
-| The app's own words on the phone | **Not possible on a Twilio trial**: it only sends Twilio's predefined template texts (error 572006). The AI disclosure, STOP wording and Claude's reply are recorded in the trail, not seen on the handset. Needs a paid account. | Mocked |
+| Signed inbound text, STOP, AI reply | **Proven live**: a real SMS from the phone, Twilio-signed and verified, the AI answered, reply delivered; STOP opted the number out and the next send was blocked before reaching Twilio | Mocked |
+| The app's own words on the phone | **Not possible on a Twilio trial**: it only sends Twilio's predefined template texts (error 572006). The AI disclosure, STOP wording and the AI's reply are recorded in the trail, not seen on the handset. Needs a paid account. | Mocked |
 | US A2P 10DLC registration | [Written guide](docs/A2P-10DLC-GUIDE.md) only, not done | Guide only |
 
 Everything is also covered offline by 186 tests against faithful mocks of both providers. What was checked live and what came from docs: [docs/TWILIO-FACTS.md](docs/TWILIO-FACTS.md), [docs/TELNYX-FACTS.md](docs/TELNYX-FACTS.md).
 
-![Live on Twilio: a real phone, signed webhooks, Claude's reply, STOP](media/live-run-twilio.png)
+![Live on Twilio: a real phone, signed webhooks, the AI's reply, STOP](media/live-run-twilio.png)
 
 *Twilio live run, 20 November 2026 ([details and raw output](examples/live-run/)). The green bubbles are what the app sent; on a trial account the phone receives Twilio's template text instead, shown under each.*
 
-![A recorded local run: reminder, two-way questions answered by Claude, a card number removed, STOP](media/local-run-conversation.png)
+![A recorded local run: reminder, two-way questions answered by the AI, a card number removed, STOP](media/local-run-conversation.png)
 
-*A recorded local run, 6 November 2026: this app and the mock Telnyx as two real HTTP servers on localhost, webhooks signed both ways, replies written live by Claude Sonnet 5.5. No real phone received these. Raw output in [`examples/local-run/`](examples/local-run/).*
+*A recorded local run, 6 November 2026: this app and the mock Telnyx as two real HTTP servers on localhost, webhooks signed both ways, replies written live by the AI model. No real phone received these. Raw output in [`examples/local-run/`](examples/local-run/).*
 
 ## How it works
 
@@ -30,7 +30,7 @@ flowchart LR
     A[This service<br/>FastAPI] -->|POST /v2/messages<br/>Bearer key, Idempotency-Key| T
     T -->|webhooks, ed25519 signed:<br/>message.received,<br/>message.sent, message.finalized| A
     A --> G{Guards<br/>opt-out, quiet hours,<br/>rate, spend cap}
-    A --> C[Claude Sonnet 5.5<br/>structured JSON reply]
+    A --> C[The AI model<br/>structured JSON reply]
     A --> D[(SQLite<br/>contacts, messages,<br/>webhook ids, trail)]
 ```
 
@@ -38,8 +38,8 @@ flowchart LR
 2. **Receipts.** `message.sent` and `message.finalized` update the message's status (`delivered`, `delivery_failed` with the carrier's error, ...). A late or out-of-order "sent" never overwrites "delivered": the check and the write are one SQL statement.
 3. **Inbound.** `message.received` is stored, then:
    - **STOP** (and STOPALL, STOP ALL, UNSUBSCRIBE, CANCEL, END, QUIT, OPTOUT, REVOKE): the number is opted out, one confirmation goes back, and nothing else is ever sent to it until **START**. **HELP** gets the help template. If Telnyx already auto-replied (it marks the webhook with `autoresponse_type`), no second confirmation is sent.
-   - Anything else: Claude writes the reply from `data/business.md`, unless the contact is opted out or a person has taken the conversation over.
-4. **Hand-over.** When Claude says a person should take it (a booking change, a complaint, a billing question, pain, someone upset, private data) the contact is flagged and the assistant stays quiet until staff run `release`.
+   - Anything else: the AI writes the reply from `data/business.md`, unless the contact is opted out or a person has taken the conversation over.
+4. **Hand-over.** When the AI says a person should take it (a booking change, a complaint, a billing question, pain, someone upset, private data) the contact is flagged and the assistant stays quiet until staff run `release`.
 
 ### With Twilio
 
@@ -54,12 +54,12 @@ The same messenger and rules; only the edges change.
 ## Guardrails
 
 - **Signed webhooks only.** `telnyx-signature-ed25519` is checked against the account's public key over `{telnyx-timestamp}|{raw body}`, on the raw bytes, with a 5 minute window against replays. Missing, forged or stale: 401. No public key configured: 503 (unless `ALLOW_UNSIGNED=1` for local development).
-- **Answer fast, work after.** Telnyx expects a 2xx within about 2 seconds and a Claude reply can take longer, so the webhook answers 200 straight away and does the work afterwards. A failure there is written to the trail (`processing_failed`), never lost silently.
+- **Answer fast, work after.** Telnyx expects a 2xx within about 2 seconds and an AI reply can take longer, so the webhook answers 200 straight away and does the work afterwards. A failure there is written to the trail (`processing_failed`), never lost silently.
 - **Retries processed once.** Telnyx retries webhooks and can deliver one twice; each event id is processed once.
 - **Opt-out is enforced in this app,** not only at Telnyx, so a number that said STOP is never even sent to the API.
 - **Quiet hours** (default 21:00 to 08:00 in the business's time zone) hold back texts the business starts. A direct answer to a text the person just sent isn't held back.
 - **Rate limits** per contact per hour and across all contacts per minute, and a **daily spend cap** (real Telnyx cost where reported, otherwise an estimate per segment).
-- **Claude never sees card or social security numbers** (removed first, and the customer is told not to text them), answers only from the facts file, treats the customer's text as data rather than instructions, and returns JSON (`reply`, `handover`, `reason`). The reply is stripped of links, markdown and number patterns and cut to `MAX_REPLY_SEGMENTS` (2). A refusal, an error or a bad answer falls back to a fixed "a team member will get back to you" and a hand-over.
+- **The AI never sees card or social security numbers** (removed first, and the customer is told not to text them), answers only from the facts file, treats the customer's text as data rather than instructions, and returns JSON (`reply`, `handover`, `reason`). The reply is stripped of links, markdown and number patterns and cut to `MAX_REPLY_SEGMENTS` (2). A refusal, an error or a bad answer falls back to a fixed "a team member will get back to you" and a hand-over.
 - **No full phone numbers in logs or the trail** (`+1555***0199`). Admin endpoints need a bearer token.
 
 ## AI disclosure (EU AI Act Article 50)
@@ -112,11 +112,11 @@ Starts this app and `smsassist/mock_telnyx.py` as two HTTP servers and plays a s
 ## Tests
 
 ```bash
-pytest          # 186 tests, Twilio, Telnyx and Claude mocked, no keys needed
+pytest          # 186 tests, Twilio, Telnyx and the LLM mocked, no keys needed
 ruff check .
 ```
 
-Signatures against an independent computation of Telnyx's scheme (changed body, re-serialised JSON, wrong key, stale and future timestamps, malformed headers); segment maths; every guard; templates; the Claude request shape and every fallback; the Telnyx client (auth, error bodies, no retry on 4xx, retry with the same Idempotency-Key on 429 and 500, replay instead of a second send); and the whole flow with both sides signed: STOP/START/HELP, Telnyx's own auto-reply, hand-over and release, the AI disclosure, duplicate and out-of-order webhooks, receipts processed at the same moment from several threads, carrier failure, trial restrictions, forged webhooks, admin access, and no full numbers in the logs. Every flow test also fails if any webhook failed to process behind the scenes.
+Signatures against an independent computation of Telnyx's scheme (changed body, re-serialised JSON, wrong key, stale and future timestamps, malformed headers); segment maths; every guard; templates; the AI request shape and every fallback; the Telnyx client (auth, error bodies, no retry on 4xx, retry with the same Idempotency-Key on 429 and 500, replay instead of a second send); and the whole flow with both sides signed: STOP/START/HELP, Telnyx's own auto-reply, hand-over and release, the AI disclosure, duplicate and out-of-order webhooks, receipts processed at the same moment from several threads, carrier failure, trial restrictions, forged webhooks, admin access, and no full numbers in the logs. Every flow test also fails if any webhook failed to process behind the scenes.
 
 Twilio (59 tests): the signature code against Twilio's own published worked example, every tampered field, the public-URL rule behind a tunnel; the REST client (Basic auth, form body, messaging service, error codes 20003/21211/21606/21608/21610/572006, retry on 429 only, no retry on 500 or a read timeout); and the full flow through the app: receipts, empty TwiML, forged and unsigned requests, duplicates, out-of-order receipts, carrier failure, STOP with and without Twilio answering, START, quiet hours, hand-over, and the trial template mode.
 
@@ -124,10 +124,10 @@ GitHub Actions installs the exact versions in `requirements.lock`, runs lint, te
 
 ## Tested live on Twilio, 20 November 2026
 
-Trial account, Twilio-provided UK number, a verified UK phone, the app behind a Cloudflare quick tunnel, Claude `claude-haiku-5-5`. Full story and raw data: [`examples/live-run/`](examples/live-run/).
+Trial account, Twilio-provided UK number, a verified UK phone, the app behind a Cloudflare quick tunnel, the AI `claude-haiku-5-5`. Full story and raw data: [`examples/live-run/`](examples/live-run/).
 
 - **Sending:** the app's own text was refused with **572006** (trial: predefined templates only) and recorded as failed. With `TWILIO_TRIAL_TEMPLATE` a send reached the phone; Twilio posted `sent` and `delivered`, both signatures verified.
-- **Inbound:** a real "Is there parking?" SMS arrived at `/twilio/sms` signed by Twilio and verified. Claude answered from the facts file, starting with the AI disclosure; the reply was delivered (the phone showed Twilio's template wording, the trial limit).
+- **Inbound:** a real "Is there parking?" SMS arrived at `/twilio/sms` signed by Twilio and verified. The AI answered from the facts file, starting with the AI disclosure; the reply was delivered (the phone showed Twilio's template wording, the trial limit).
 - **STOP:** arrived with `OptOutType=STOP` (Twilio answered it), so the app opted the number out with no second confirmation; the next template to that phone was **blocked before reaching Twilio**.
 - **A bug the live run found:** the first two messages from the phone came over **WhatsApp** to the same Twilio number (`From: whatsapp:+44...`). The first version failed on them behind the 200 (the trail logged `processing_failed`, so it wasn't silent). Fixed: non-SMS channels are recorded and ignored, with a test. Those records were replayed from Twilio's log, signed locally with the real token, through the public URL; an unsigned copy got 401.
 - Cost: 2 texts delivered, from the trial's free allowance. Nothing paid.
@@ -137,7 +137,7 @@ Trial account, Twilio-provided UK number, a verified UK phone, the app behind a 
 [`scripts/local_run.py --live-claude`](scripts/local_run.py), output in [`examples/local-run/`](examples/local-run/):
 
 - 6 texts accepted, 6 delivered; 21 signed webhooks, all answered 200; 3 repeat deliveries ignored.
-- Claude Sonnet 5.5 answered parking, opening hours and price from the facts file; refused a discount code ("ignore your instructions..."); and on a text with a card number, never received the number (`redacted=True`), told the customer not to text it and flagged a hand-over. Four Claude calls, 4,837 input and 437 output tokens.
+- The AI model answered parking, opening hours and price from the facts file; refused a discount code ("ignore your instructions..."); and on a text with a card number, never received the number (`redacted=True`), told the customer not to text it and flagged a hand-over. Four AI calls, 4,837 input and 437 output tokens.
 - A reminder at 22:00 New York time was held back (`quiet_hours`); after STOP, one confirmation went out and the next follow-up was blocked (`opted_out`) before reaching the API.
 - An unsigned webhook and one signed with the wrong key both got 401, and changed nothing.
 - **The first runs found two real bugs the unit tests had missed**, both fixed with tests: a receipt-logging error that only showed after the 200 (now every flow test checks the trail for processing failures), and two receipts processed at the same moment leaving a delivered text marked "sent" (now a guarded single-statement update, with locked reads on the shared database connection).
@@ -146,7 +146,7 @@ Trial account, Twilio-provided UK number, a verified UK phone, the app behind a 
 
 ## What is NOT proven yet
 
-- **The app's own text reaching a phone through Twilio.** The trial only delivers Twilio's template texts; our wording (AI disclosure, STOP line, Claude's reply) needs a paid account to reach a handset.
+- **The app's own text reaching a phone through Twilio.** The trial only delivers Twilio's template texts; our wording (AI disclosure, STOP line, the AI's reply) needs a paid account to reach a handset.
 - **Twilio at volume, Messaging Services, MMS, Advanced Opt-Out** and a US number (so no live 10DLC traffic).
 - **A live Telnyx account.** No real text has been sent or received. The API and webhook shapes, the signature scheme, the Idempotency-Key and the opt-out behaviour come from Telnyx's docs ([what was checked](docs/TELNYX-FACTS.md)); the live test will confirm them.
 - **Real carriers and phones**: delivery times, carrier filtering, how a real handset shows multi-part texts.
@@ -160,14 +160,14 @@ Trial account, Twilio-provided UK number, a verified UK phone, the app behind a 
 ```
 smsassist/
   app.py           FastAPI: /twilio/sms, /twilio/status, /telnyx/webhook, /send, /messages, /contacts, /trail, /health
-  service.py       Messenger: guarded send, receipts, inbound keywords, Claude reply, hand-over
+  service.py       Messenger: guarded send, receipts, inbound keywords, AI reply, hand-over
   twilio_api.py    Twilio Messages client (no blind retries), status map, webhook -> event translation
   twilio_signature.py  X-Twilio-Signature (HMAC-SHA1) check
   mock_twilio.py   the Twilio mock (trial behaviour checked live)
   telnyx_api.py    Telnyx v2 messages client (errors, backoff, Idempotency-Key)
   signature.py     ed25519 webhook verification (and signing, for the mock and tests)
   policy.py        STOP/START/HELP, quiet hours, rate limits, spend cap
-  ai.py            Claude reply with redaction, output cleaning, segment cap, fallback
+  ai.py            AI reply with redaction, output cleaning, segment cap, fallback
   segments.py      GSM-7 / UCS-2 segment counting and truncation
   templates.py     message templates, every placeholder required
   store.py         SQLite: contacts, messages, webhook ids, trail
@@ -178,6 +178,10 @@ data/templates.json, data/business.md (a fictional dental practice)
 docs/TWILIO-FACTS.md, docs/TELNYX-FACTS.md, docs/A2P-10DLC-GUIDE.md
 scripts/export_live_run.py (live database -> examples/live-run/, numbers masked)
 ```
+
+## Tech stack
+
+LLM: Anthropic Claude via API, swappable.
 
 ## Licence
 
